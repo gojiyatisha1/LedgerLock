@@ -4,8 +4,8 @@ from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
-from .database import SessionLocal
-from .models import Account, Transaction, LedgerEntry
+from .database import engine, SessionLocal
+from .models import Base, Account, Transaction, LedgerEntry
 from .schemas import (
     AccountCreate,
     AccountResponse,
@@ -26,13 +26,21 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# CORS CONFIGURATION
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "https://ledger-lock-mauve.vercel.app",
+        "https://ledger-lock-prb75j1bv-tisa13.vercel.app"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# CREATE DATABASE TABLES
+Base.metadata.create_all(bind=engine)
 
 
 def get_db():
@@ -51,6 +59,7 @@ def home():
     }
 
 
+# CREATE ACCOUNT
 @app.post("/accounts", response_model=AccountResponse, status_code=201)
 def create_account(
     account: AccountCreate,
@@ -77,6 +86,7 @@ def create_account(
         )
 
 
+# GET ALL ACCOUNTS
 @app.get("/accounts")
 def get_accounts(db: Session = Depends(get_db)):
     return db.query(Account).filter(
@@ -84,6 +94,7 @@ def get_accounts(db: Session = Depends(get_db)):
     ).all()
 
 
+# GET SINGLE ACCOUNT
 @app.get("/accounts/{account_id}", response_model=AccountResponse)
 def get_account(
     account_id: int,
@@ -103,8 +114,7 @@ def get_account(
     return account
 
 
-# TRANSACTION HISTORY FROM DATABASE
-
+# TRANSACTION HISTORY
 @app.get("/accounts/{account_id}/transactions")
 def get_account_transactions(
     account_id: int,
@@ -162,7 +172,6 @@ def get_account_transactions(
 
 
 # DEPOSIT
-
 @app.post(
     "/transactions/deposit",
     response_model=TransactionResponse,
@@ -181,7 +190,6 @@ def deposit(
 
 
 # WITHDRAWAL
-
 @app.post(
     "/transactions/withdraw",
     response_model=TransactionResponse,
@@ -200,7 +208,6 @@ def withdraw(
 
 
 # TRANSFER
-
 @app.post(
     "/transactions/transfer",
     response_model=TransactionResponse,
