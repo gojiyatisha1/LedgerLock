@@ -1,6 +1,5 @@
-
 import { useEffect, useState } from "react";
-import axios from "axios";
+
 import {
   LayoutDashboard,
   Wallet,
@@ -18,10 +17,22 @@ import {
   X,
   Send,
   ChevronRight,
+  LogOut,
 } from "lucide-react";
-import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
+import {
+  signup,
+  login,
+  logout,
+  getAccounts,
+  getTransactions,
+  depositMoney,
+  withdrawMoney,
+  transferMoney,
+  createAccount,
+} from "./api";
+
+import "./App.css";
 
 const navItems = [
   { name: "Dashboard", icon: LayoutDashboard },
@@ -31,7 +42,32 @@ const navItems = [
   { name: "Settings", icon: Settings },
 ];
 
+function getSavedUser() {
+  try {
+    return JSON.parse(localStorage.getItem("ledgerlock_user")) || null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(() =>
+    Boolean(localStorage.getItem("ledgerlock_token")),
+  );
+
+  const [currentUser, setCurrentUser] = useState(getSavedUser);
+
+  const [authMode, setAuthMode] = useState("login");
+  const [authForm, setAuthForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+  });
+
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
+
   const [page, setPage] = useState("Dashboard");
   const [mobileMenu, setMobileMenu] = useState(false);
 
@@ -39,16 +75,121 @@ export default function App() {
   const [account, setAccount] = useState("");
   const [balance, setBalance] = useState(0);
 
+  // ADD ACCOUNT STATES
+  const [showAddAccount, setShowAddAccount] = useState(false);
+
+  const [accountLoading, setAccountLoading] = useState(false);
+
+  const [newAccount, setNewAccount] = useState({
+    account_number: "",
+    account_type: "SAVINGS",
+  });
+
   const [transactions, setTransactions] = useState([]);
   const [amount, setAmount] = useState("");
   const [recipient, setRecipient] = useState("");
   const [description, setDescription] = useState("");
 
+  // TRANSACTION PASSWORD MODAL
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [transactionPassword, setTransactionPassword] = useState("");
+  const [pendingTransaction, setPendingTransaction] = useState("");
+  const [transactionLoading, setTransactionLoading] = useState(false);
+
   const [notice, setNotice] = useState("");
   const [apiError, setApiError] = useState("");
   const [loading, setLoading] = useState(true);
 
-  // FETCH TRANSACTIONS FROM DATABASE
+  // AUTH FORM INPUT
+  const handleAuthChange = (e) => {
+    setAuthForm({
+      ...authForm,
+      [e.target.name]: e.target.value,
+    });
+  };
+
+  // LOGIN / SIGNUP
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+
+    setAuthError("");
+    setAuthMessage("");
+    setAuthLoading(true);
+
+    try {
+      if (authMode === "signup") {
+        await signup({
+          name: authForm.name.trim(),
+          email: authForm.email.trim(),
+          password: authForm.password,
+        });
+
+        setAuthMode("login");
+        setAuthForm({
+          name: "",
+          email: authForm.email.trim(),
+          password: "",
+        });
+
+        setAuthMessage("Account created successfully! Please login.");
+      } else {
+        const response = await login({
+          email: authForm.email.trim(),
+          password: authForm.password,
+        });
+
+        const user = response.data.user;
+
+        localStorage.setItem("ledgerlock_user", JSON.stringify(user));
+
+        setCurrentUser(user);
+        setIsAuthenticated(true);
+        setPage("Dashboard");
+      }
+    } catch (error) {
+      console.error("Authentication error:", error);
+
+      const detail = error.response?.data?.detail;
+
+      setAuthError(
+        typeof detail === "string"
+          ? detail
+          : "Something went wrong. Please try again.",
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // LOGOUT
+  const handleLogout = () => {
+    logout();
+
+    localStorage.removeItem("ledgerlock_user");
+
+    setCurrentUser(null);
+    setIsAuthenticated(false);
+
+    setAccounts([]);
+    setTransactions([]);
+    setBalance(0);
+    setAccount("");
+
+    setAuthForm({
+      name: "",
+      email: "",
+      password: "",
+    });
+
+    setAuthMode("login");
+    setAuthError("");
+    setAuthMessage("");
+    setApiError("");
+    setNotice("");
+    setLoading(false);
+  };
+
+  // FETCH TRANSACTIONS
   const fetchTransactions = async (accountId) => {
     if (!accountId) {
       setTransactions([]);
@@ -56,9 +197,7 @@ export default function App() {
     }
 
     try {
-      const response = await axios.get(
-        `${API_URL}/accounts/${accountId}/transactions`
-      );
+      const response = await getTransactions(accountId);
 
       const formattedTransactions = response.data.map((item) => ({
         id: item.transaction_reference || item.id,
@@ -82,12 +221,12 @@ export default function App() {
     }
   };
 
-  // FETCH ACCOUNTS AND HISTORY
+  // FETCH ACCOUNTS
   const fetchAccounts = async () => {
     try {
       setApiError("");
 
-      const response = await axios.get(`${API_URL}/accounts`);
+      const response = await getAccounts();
       const data = response.data;
 
       setAccounts(data);
@@ -100,12 +239,11 @@ export default function App() {
 
         const totalBalance = data.reduce(
           (sum, item) => sum + Number(item.balance || 0),
-          0
+          0,
         );
 
         setBalance(totalBalance);
 
-        // Load transaction history from PostgreSQL
         await fetchTransactions(selected.id);
       } else {
         setBalance(0);
@@ -114,21 +252,32 @@ export default function App() {
     } catch (error) {
       console.error("Account API error:", error);
 
+      if (error.response?.status === 401) {
+        setApiError("Your session has expired. Please login again.");
+        handleLogout();
+        return;
+      }
+
       setApiError(
-        "Unable to connect to LedgerLock API. Please check your backend server."
+        "Unable to connect to LedgerLock API. Please check your backend.",
       );
     } finally {
       setLoading(false);
     }
   };
 
-  // LOAD DATABASE DATA WHEN WEBSITE OPENS
+  // LOAD ACCOUNTS AFTER LOGIN
   useEffect(() => {
-    fetchAccounts();
-  }, []);
+    if (isAuthenticated) {
+      setLoading(true);
+      fetchAccounts();
+    } else {
+      setLoading(false);
+    }
+  }, [isAuthenticated]);
 
   const selectedAccount = accounts.find(
-    (item) => item.account_number === account
+    (item) => item.account_number === account,
   );
 
   const changePage = (name) => {
@@ -151,28 +300,9 @@ export default function App() {
       return;
     }
 
-    let endpoint = "";
-    let payload = {};
-
-    if (type === "Deposit") {
-      endpoint = "/transactions/deposit";
-
-      payload = {
-        account_id: selectedAccount.id,
-        amount: value,
-        description: description || "Cash Deposit",
-      };
-    } else if (type === "Withdrawal") {
-      endpoint = "/transactions/withdraw";
-
-      payload = {
-        account_id: selectedAccount.id,
-        amount: value,
-        description: description || "Cash Withdrawal",
-      };
-    } else if (type === "Transfer") {
+    if (type === "Transfer") {
       const receiver = accounts.find(
-        (item) => item.account_number === recipient.trim()
+        (item) => item.account_number === recipient.trim(),
       );
 
       if (!receiver) {
@@ -184,28 +314,71 @@ export default function App() {
         setNotice("Sender and receiver accounts cannot be the same.");
         return;
       }
-
-      endpoint = "/transactions/transfer";
-
-      payload = {
-        sender_account_id: selectedAccount.id,
-        receiver_account_id: receiver.id,
-        amount: value,
-        description: description || "Account Transfer",
-      };
     }
 
-    try {
-      await axios.post(`${API_URL}${endpoint}`, payload);
+    setPendingTransaction(type);
+    setTransactionPassword("");
+    setShowPasswordModal(true);
+    setNotice("");
+  };
 
-      // Refresh account balance and transaction history
+  // CONFIRM TRANSACTION WITH PASSWORD
+  const confirmTransaction = async (e) => {
+    e.preventDefault();
+
+    if (!transactionPassword) {
+      setNotice("Please enter your password.");
+      return;
+    }
+
+    setTransactionLoading(true);
+    setNotice("");
+
+    try {
+      const value = Number(amount);
+
+      if (pendingTransaction === "Deposit") {
+        await depositMoney({
+          account_id: selectedAccount.id,
+          amount: value,
+          password: transactionPassword,
+          description: description || "Cash Deposit",
+        });
+      } else if (pendingTransaction === "Withdrawal") {
+        await withdrawMoney({
+          account_id: selectedAccount.id,
+          amount: value,
+          password: transactionPassword,
+          description: description || "Cash Withdrawal",
+        });
+      } else if (pendingTransaction === "Transfer") {
+        const receiver = accounts.find(
+          (item) => item.account_number === recipient.trim(),
+        );
+
+        if (!receiver) {
+          throw new Error("Recipient account not found.");
+        }
+
+        await transferMoney({
+          sender_account_id: selectedAccount.id,
+          receiver_account_id: receiver.id,
+          amount: value,
+          password: transactionPassword,
+          description: description || "Account Transfer",
+        });
+      }
+
       await fetchAccounts();
 
       setAmount("");
       setRecipient("");
       setDescription("");
+      setTransactionPassword("");
+      setShowPasswordModal(false);
+      setPendingTransaction("");
 
-      setNotice(`${type} successful! Saved in database.`);
+      setNotice(`${pendingTransaction} successful! Saved in database.`);
     } catch (error) {
       console.error("Transaction error:", error);
 
@@ -214,10 +387,11 @@ export default function App() {
       setNotice(
         typeof detail === "string"
           ? detail
-          : detail
-            ? JSON.stringify(detail)
-            : "Transaction failed. Check backend terminal."
+          : error.message || "Transaction failed. Please try again.",
       );
+    } finally {
+      setTransactionPassword("");
+      setTransactionLoading(false);
     }
   };
 
@@ -227,10 +401,250 @@ export default function App() {
       maximumFractionDigits: 2,
     })}`;
 
-  const accountHolder = selectedAccount?.account_holder || "Tisha Gojiya";
+  const accountHolder =
+    selectedAccount?.account_holder || currentUser?.name || "User";
+
   const accountNumber = selectedAccount?.account_number || "Not available";
+
   const accountType = selectedAccount?.account_type || "Savings";
 
+  // LOGIN / SIGNUP SCREEN
+  if (!isAuthenticated) {
+    return (
+      <div className="auth-screen">
+        <style>{`
+          .auth-screen {
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 24px;
+            background: linear-gradient(135deg, #f4f0ff, #eef3ff);
+            font-family: inherit;
+          }
+          .auth-card {
+            width: 100%;
+            max-width: 440px;
+            padding: 38px;
+            background: white;
+            border-radius: 22px;
+            box-shadow: 0 18px 60px rgba(40, 30, 80, 0.10);
+          }
+          .auth-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 30px;
+          }
+          .auth-brand-mark {
+            width: 46px;
+            height: 46px;
+            display: grid;
+            place-items: center;
+            background: #7654d8;
+            color: white;
+            border-radius: 14px;
+            font-size: 23px;
+            font-weight: 800;
+          }
+          .auth-brand strong {
+            display: block;
+            font-size: 21px;
+            color: #29243c;
+          }
+          .auth-brand span {
+            font-size: 10px;
+            letter-spacing: 2px;
+            color: #9189a6;
+          }
+          .auth-card h1 {
+            font-size: 27px;
+            margin-bottom: 8px;
+            color: #29243c;
+          }
+          .auth-description {
+            color: #858096;
+            font-size: 14px;
+            margin-bottom: 25px;
+          }
+          .auth-field {
+            display: block;
+            margin-bottom: 17px;
+            color: #49445a;
+            font-size: 13px;
+            font-weight: 600;
+          }
+          .auth-field input {
+            display: block;
+            width: 100%;
+            box-sizing: border-box;
+            padding: 14px;
+            margin-top: 8px;
+            border: 1px solid #e5e1ef;
+            border-radius: 10px;
+            outline: none;
+            font-size: 14px;
+          }
+          .auth-field input:focus {
+            border-color: #7654d8;
+          }
+          .auth-submit {
+            width: 100%;
+            padding: 15px;
+            border: none;
+            border-radius: 11px;
+            background: #7654d8;
+            color: white;
+            font-size: 15px;
+            font-weight: 700;
+            cursor: pointer;
+            margin-top: 8px;
+          }
+          .auth-submit:disabled {
+            opacity: .6;
+            cursor: wait;
+          }
+          .auth-switch {
+            text-align: center;
+            color: #777187;
+            font-size: 13px;
+            margin-top: 22px;
+          }
+          .auth-switch button {
+            border: none;
+            background: none;
+            color: #7654d8;
+            font-weight: 700;
+            cursor: pointer;
+          }
+          .auth-error, .auth-success {
+            padding: 12px;
+            border-radius: 9px;
+            font-size: 13px;
+            margin-bottom: 16px;
+          }
+          .auth-error {
+            color: #b42318;
+            background: #fff0ee;
+          }
+          .auth-success {
+            color: #167447;
+            background: #eaf8ef;
+          }
+          .auth-disclaimer {
+            text-align: center;
+            margin-top: 22px;
+            color: #9892a5;
+            font-size: 11px;
+          }
+        `}</style>
+
+        <div className="auth-card">
+          <div className="auth-brand">
+            <div className="auth-brand-mark">L</div>
+            <div>
+              <strong>LedgerLock</strong>
+              <span>SMART BANKING</span>
+            </div>
+          </div>
+
+          <h1>
+            {authMode === "login" ? "Welcome back!" : "Create your account"}
+          </h1>
+
+          <p className="auth-description">
+            {authMode === "login"
+              ? "Login to access your LedgerLock dashboard."
+              : "Get started with your LedgerLock account."}
+          </p>
+
+          {authError && <div className="auth-error">{authError}</div>}
+
+          {authMessage && <div className="auth-success">{authMessage}</div>}
+
+          <form onSubmit={handleAuthSubmit}>
+            {authMode === "signup" && (
+              <label className="auth-field">
+                Full name
+                <input
+                  name="name"
+                  type="text"
+                  placeholder="Enter your name"
+                  value={authForm.name}
+                  onChange={handleAuthChange}
+                  minLength={2}
+                  maxLength={100}
+                  required
+                />
+              </label>
+            )}
+
+            <label className="auth-field">
+              Email address
+              <input
+                name="email"
+                type="email"
+                placeholder="Enter your email"
+                value={authForm.email}
+                onChange={handleAuthChange}
+                required
+              />
+            </label>
+
+            <label className="auth-field">
+              Password
+              <input
+                name="password"
+                type="password"
+                placeholder="Enter your password"
+                value={authForm.password}
+                onChange={handleAuthChange}
+                minLength={8}
+                maxLength={128}
+                required
+              />
+            </label>
+
+            <button
+              className="auth-submit"
+              type="submit"
+              disabled={authLoading}
+            >
+              {authLoading
+                ? "Please wait..."
+                : authMode === "login"
+                  ? "Login"
+                  : "Create account"}
+            </button>
+          </form>
+
+          <div className="auth-switch">
+            {authMode === "login"
+              ? "Don't have an account? "
+              : "Already have an account? "}
+
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === "login" ? "signup" : "login");
+                setAuthError("");
+                setAuthMessage("");
+              }}
+            >
+              {authMode === "login" ? "Sign up" : "Login"}
+            </button>
+          </div>
+
+          <p className="auth-disclaimer">
+            LedgerLock is a student demonstration project. It does not provide
+            real banking services.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // MAIN DASHBOARD
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
@@ -242,10 +656,7 @@ export default function App() {
             <span>SMART BANKING</span>
           </div>
 
-          <button
-            className="mobile-close"
-            onClick={() => setMobileMenu(false)}
-          >
+          <button className="mobile-close" onClick={() => setMobileMenu(false)}>
             <X />
           </button>
         </div>
@@ -280,31 +691,44 @@ export default function App() {
           </div>
 
           <div className="profile-mini">
-            <div className="avatar">T</div>
+            <div className="avatar">
+              {(currentUser?.name || "U").charAt(0).toUpperCase()}
+            </div>
 
             <div>
-              <strong>{accountHolder}</strong>
+              <strong>{currentUser?.name || "User"}</strong>
               <span>Personal Account</span>
             </div>
 
-            <Settings size={17} />
+            <button
+              title="Logout"
+              onClick={handleLogout}
+              style={{
+                border: "none",
+                background: "#fff0f0",
+                color: "#dc2626",
+                borderRadius: "10px",
+                padding: "10px",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <LogOut size={18} />
+              <span style={{ fontSize: "12px", fontWeight: 600 }}>Logout</span>
+            </button>
           </div>
         </div>
       </aside>
 
       {mobileMenu && (
-        <div
-          className="backdrop"
-          onClick={() => setMobileMenu(false)}
-        />
+        <div className="backdrop" onClick={() => setMobileMenu(false)} />
       )}
 
       <main className="main-area">
         <header className="topbar">
-          <button
-            className="mobile-menu"
-            onClick={() => setMobileMenu(true)}
-          >
+          <button className="mobile-menu" onClick={() => setMobileMenu(true)}>
             <Menu />
           </button>
 
@@ -323,17 +747,21 @@ export default function App() {
               <i />
             </button>
 
-            <div className="top-avatar">T</div>
+            <div className="top-avatar">
+              {(currentUser?.name || "U").charAt(0).toUpperCase()}
+            </div>
           </div>
         </header>
 
         <div className="page-content">
           <div className="welcome-row">
             <div>
-              <p className="eyebrow">FRIDAY, DECEMBER 11, 2026</p>
+              <p className="eyebrow">LEDGERLOCK WORKSPACE</p>
 
               <h1>
-                {page === "Dashboard" ? "Good evening, Tisha" : page}
+                {page === "Dashboard"
+                  ? `Good evening, ${currentUser?.name || "User"}`
+                  : page}
               </h1>
 
               <p className="subtitle">
@@ -366,28 +794,20 @@ export default function App() {
           )}
 
           {notice && (
-            <div
-              className="notice-overlay"
-              onClick={() => setNotice("")}
-            >
+            <div className="notice-overlay" onClick={() => setNotice("")}>
               <div
                 className="notice-modal"
                 role="alertdialog"
                 aria-modal="true"
                 onClick={(e) => e.stopPropagation()}
               >
-                <button
-                  className="notice-close"
-                  onClick={() => setNotice("")}
-                >
+                <button className="notice-close" onClick={() => setNotice("")}>
                   ×
                 </button>
 
                 <div className="notice-icon">✦</div>
 
-                <span className="notice-label">
-                  LEDGERLOCK NOTIFICATION
-                </span>
+                <span className="notice-label">LEDGERLOCK NOTIFICATION</span>
 
                 <p>{notice}</p>
 
@@ -402,9 +822,7 @@ export default function App() {
           )}
 
           {loading && (
-            <div className="notice">
-              Connecting to LedgerLock backend...
-            </div>
+            <div className="notice">Connecting to LedgerLock backend...</div>
           )}
 
           {page === "Dashboard" && (
@@ -577,8 +995,95 @@ export default function App() {
                 <CreditCard />
               </div>
 
+              {/* ADD ACCOUNT BUTTON AND FORM START */}
+
+              <div style={{ margin: "20px 0" }}>
+                <button
+                  className="primary-button"
+                  onClick={() => setShowAddAccount(!showAddAccount)}
+                >
+                  <Plus size={17} /> Add Account
+                </button>
+              </div>
+
+              {showAddAccount && (
+                <form
+                  className="form-panel"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAccountLoading(true);
+
+                    try {
+                      await createAccount({
+                        account_number: newAccount.account_number.trim(),
+                        account_holder: currentUser.name,
+                        account_type: newAccount.account_type,
+                      });
+
+                      setNewAccount({
+                        account_number: "",
+                        account_type: "SAVINGS",
+                      });
+
+                      setShowAddAccount(false);
+                      await fetchAccounts();
+                      setNotice("New account created successfully!");
+                    } catch (error) {
+                      setNotice(
+                        error.response?.data?.detail ||
+                          "Unable to create account.",
+                      );
+                    } finally {
+                      setAccountLoading(false);
+                    }
+                  }}
+                >
+                  <label className="field-label">Account Number</label>
+                  <input
+                    className="form-input"
+                    value={newAccount.account_number}
+                    onChange={(e) =>
+                      setNewAccount({
+                        ...newAccount,
+                        account_number: e.target.value,
+                      })
+                    }
+                    minLength={5}
+                    maxLength={20}
+                    placeholder="Enter unique account number"
+                    required
+                  />
+
+                  <label className="field-label">Account Type</label>
+                  <select
+                    value={newAccount.account_type}
+                    onChange={(e) =>
+                      setNewAccount({
+                        ...newAccount,
+                        account_type: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="SAVINGS">Savings</option>
+                    <option value="CURRENT">Current</option>
+                  </select>
+
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={accountLoading}
+                  >
+                    {accountLoading ? "Creating..." : "Create Account"}
+                  </button>
+                </form>
+              )}
+
+              {/* ADD ACCOUNT BUTTON AND FORM END */}
+
+              {/* YOUR EXISTING {accounts.length === 0 ? ...} CODE HERE */}
+
               {accounts.length === 0 ? (
-                <p>No accounts found. Create an account using the API.</p>
+                <p>No accounts found for this user yet.</p>
               ) : (
                 accounts.map((item) => (
                   <div key={item.id}>
@@ -635,9 +1140,7 @@ export default function App() {
                     : "Transfer money"}
               </h3>
 
-              <p className="subtitle">
-                Enter the details below to continue.
-              </p>
+              <p className="subtitle">Enter the details below to continue.</p>
 
               <label className="field-label">Select account</label>
 
@@ -648,7 +1151,7 @@ export default function App() {
                   setAccount(selectedNumber);
 
                   const selected = accounts.find(
-                    (item) => item.account_number === selectedNumber
+                    (item) => item.account_number === selectedNumber,
                   );
 
                   if (selected) {
@@ -692,9 +1195,7 @@ export default function App() {
                 />
               </div>
 
-              <label className="field-label">
-                Description (optional)
-              </label>
+              <label className="field-label">Description (optional)</label>
 
               <input
                 className="form-input"
@@ -711,7 +1212,7 @@ export default function App() {
                       ? "Deposit"
                       : page === "Withdraw"
                         ? "Withdrawal"
-                        : "Transfer"
+                        : "Transfer",
                   )
                 }
               >
@@ -742,10 +1243,7 @@ export default function App() {
                 <History />
               </div>
 
-              <TransactionList
-                transactions={transactions}
-                money={money}
-              />
+              <TransactionList transactions={transactions} money={money} />
             </section>
           )}
 
@@ -755,16 +1253,19 @@ export default function App() {
               <h3>Profile settings</h3>
 
               <div className="settings-profile">
-                <div className="avatar big">T</div>
+                <div className="avatar big">
+                  {(currentUser?.name || "U").charAt(0).toUpperCase()}
+                </div>
 
                 <div>
-                  <strong>{accountHolder}</strong>
-                  <p>Personal Account</p>
+                  <strong>{currentUser?.name}</strong>
+                  <p>{currentUser?.email}</p>
                 </div>
               </div>
 
               {[
-                ["Full name", accountHolder],
+                ["Full name", currentUser?.name || "User"],
+                ["Email", currentUser?.email || ""],
                 ["Account number", accountNumber],
                 ["Account type", accountType],
               ].map(([label, value]) => (
@@ -773,11 +1274,106 @@ export default function App() {
                   <strong>{value}</strong>
                 </div>
               ))}
+
+              <button
+                className="primary-button"
+                onClick={handleLogout}
+                style={{ marginTop: 24 }}
+              >
+                Logout
+              </button>
             </section>
           )}
         </div>
 
         <footer>
+          {showPasswordModal && (
+            <div
+              style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 9999,
+                background: "rgba(0,0,0,0.65)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "20px",
+              }}
+            >
+              <form
+                onSubmit={confirmTransaction}
+                style={{
+                  width: "100%",
+                  maxWidth: "420px",
+                  padding: "28px",
+                  borderRadius: "18px",
+                  background: "var(--panel, #ffffff)",
+                  color: "var(--text, #222222)",
+                  boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+                }}
+              >
+                <div style={{ textAlign: "center", marginBottom: "20px" }}>
+                  <div style={{ fontSize: "32px" }}>🔐</div>
+                  <h2>Confirm Transaction</h2>
+                  <p>Enter your login password to continue.</p>
+                  <strong>{pendingTransaction}</strong>
+                </div>
+
+                <label
+                  htmlFor="transaction-password"
+                  style={{ display: "block", marginBottom: "8px" }}
+                >
+                  Login Password
+                </label>
+
+                <input
+                  id="transaction-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={transactionPassword}
+                  onChange={(e) => setTransactionPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  required
+                  disabled={transactionLoading}
+                  style={{
+                    width: "100%",
+                    padding: "13px",
+                    borderRadius: "9px",
+                    border: "1px solid #999",
+                    boxSizing: "border-box",
+                    marginBottom: "14px",
+                  }}
+                />
+
+                {notice && (
+                  <p style={{ color: "#dc3545", fontSize: "14px" }}>{notice}</p>
+                )}
+
+                <button
+                  type="submit"
+                  className="primary-button full-button"
+                  disabled={transactionLoading}
+                >
+                  {transactionLoading ? "Processing..." : "Confirm Transaction"}
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button full-button"
+                  disabled={transactionLoading}
+                  onClick={() => {
+                    setShowPasswordModal(false);
+                    setTransactionPassword("");
+                    setPendingTransaction("");
+                    setNotice("");
+                  }}
+                  style={{ marginTop: "10px" }}
+                >
+                  Cancel
+                </button>
+              </form>
+            </div>
+          )}
           © 2026 LedgerLock
           <span>Secure banking, simplified.</span>
         </footer>
@@ -790,9 +1386,7 @@ function TransactionList({ transactions, money }) {
   return (
     <div className="transaction-list">
       {transactions.length === 0 ? (
-        <p className="subtitle">
-          No transactions found for this account yet.
-        </p>
+        <p className="subtitle">No transactions found for this account yet.</p>
       ) : (
         transactions.map((t) => (
           <div className="transaction-row" key={t.id}>
@@ -817,9 +1411,7 @@ function TransactionList({ transactions, money }) {
             </div>
 
             <div
-              className={`transaction-amount ${
-                t.amount > 0 ? "positive" : ""
-              }`}
+              className={`transaction-amount ${t.amount > 0 ? "positive" : ""}`}
             >
               {t.amount > 0 ? "+" : "−"}
               {money(Math.abs(t.amount))}
