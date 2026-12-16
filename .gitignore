@@ -9,3 +9,6 @@ __pycache__/
 node_modules/
 dist/
 "@ | Set-Content .gitignore
+# Local backups
+backups/
+frontend/src/App_broken_backup.jsx
